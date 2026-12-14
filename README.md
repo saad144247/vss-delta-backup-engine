@@ -1,62 +1,95 @@
-\# Cross-Platform Backup Agent, VSS Snapshot \& .NET/C++ Engine
+# Cross-Platform Backup Agent, VSS Snapshot & .NET/C++ Engine
+
+A systems-level data protection engine and cross-platform backup agent combining a **C++20 / OpenSSL** block-level hashing engine, incremental delta scanner, and **Windows Volume Shadow Copy (VSS)** / **POSIX** snapshot layer with a **C# / .NET** scheduler, REST control API, and transactional SQL restore catalog (**PostgreSQL**, **SQLite**, **MSSQL**).
+
+## Key Highlights for Engineering & Systems Teams
+
+- **Point-in-Time Snapshot Abstraction (`native/include/snapshot_provider.hpp`)**: Uses Windows COM/VSS (`IVssBackupComponents`, `VSS_CTX_BACKUP`) on Windows (`_WIN32`) to create volume shadow copies and maps subpaths onto the shadow device object, with a POSIX staging snapshot implementation on Linux/macOS and automatic cleanup after scanning.
+- **SHA-256 Block-Level Delta Engine (`native/src/block_hasher.cpp`, `native/src/change_scanner.cpp`)**: Partitions files into fixed-size blocks (default `65536` bytes), computes **SHA-256** digests via OpenSSL `EVP_Digest*`, compares against prior restore-point baselines, flags only modified/new blocks (`changed: true`), and produces a deterministic `manifestSha256`.
+- **Automated Block Verification (`native/src/engine_cli.cpp`)**: Supports `scan` and `verify` subcommands returning structured JSON so restored files can be verified block-by-block (`blockIndex`, `offset`, `length`, `sha256`).
+- **Background Scheduler & REST Control Plane (`dotnet/src/BackupAgent.Service/`)**: `BackupSchedulerWorker` runs periodic jobs, writes only changed byte ranges to destination files, commits metadata atomically, and coordinates block-verified restores, while `BackupController` exposes `/api/v1` endpoints.
+- **Transactional SQL Catalog (`sql/`)**: Ready-to-deploy schemas for **PostgreSQL** (`sql/postgres_schema.sql`), **SQLite** (`sql/sqlite_schema.sql`), and **Microsoft SQL Server** (`sql/mssql_schema.sql`) tracking `backup_jobs`, `restore_points`, and `file_block_deltas`.
+- **Cross-Platform Packaging (`packaging/`)**: Includes PowerShell + CMake + .NET + WiX v4 MSI packaging for Windows (`packaging/build-windows-msi.ps1`), a Linux tarball builder (`packaging/build-linux-package.sh`), and a `systemd` service unit (`packaging/backup-agent.service`).
+
+## Repository Structure
+
+```text
+vss-delta-backup-engine/
+├── CMakeLists.txt
+├── sql/
+│   ├── postgres_schema.sql
+│   ├── sqlite_schema.sql
+│   └── mssql_schema.sql
+├── native/
+│   ├── include/
+│   │   ├── block_hasher.hpp
+│   │   ├── change_scanner.hpp
+│   │   └── snapshot_provider.hpp
+│   └── src/
+│       ├── block_hasher.cpp
+│       ├── change_scanner.cpp
+│       ├── snapshot_provider_win32_vss.cpp
+│       ├── snapshot_provider_posix.cpp
+│       └── engine_cli.cpp
+├── dotnet/
+│   ├── BackupEngine.sln
+│   └── src/
+│       └── BackupAgent.Service/
+│           ├── BackupAgent.Service.csproj
+│           ├── Program.cs
+│           ├── Models/BackupModels.cs
+│           ├── Data/CatalogRepository.cs
+│           ├── Services/NativeEngineBridge.cs
+│           ├── Services/BackupSchedulerWorker.cs
+│           └── Controllers/BackupController.cs
+└── packaging/
+    ├── build-windows-msi.ps1
+    ├── build-linux-package.sh
+    └── backup-agent.service
+```
+
+How It Works
+
+1. Snapshot Acquisition: create_platform_snapshot_provider() acquires a consistent volume shadow copy on Windows via VSS or a staging snapshot on POSIX systems.
+
+2. Block Hashing & Delta Diffing: ChangeScanner::scan_and_diff() hashes each file block-by-block with OpenSSL SHA-256 and compares against the baseline block map from the latest completed/verified restore point.
+
+3. Incremental Transfer & Transactional Commit: Only changed blocks are written to the backup target, and restore_points plus file_block_deltas rows are committed inside a database transaction.
+
+4. Restore & Integrity Verification: Restoring a restore point reconstructs files from cataloged block deltas and invokes vss_delta_engine verify to validate block SHA-256 digests.
+
+REST API Endpoints
+POST /api/v1/jobs — Create or update a backup job (jobName, sourcePath, targetPath, blockSize, intervalSeconds, isEnabled).
+
+GET /api/v1/jobs — List configured backup jobs.
+
+POST /api/v1/jobs/{jobId}/run — Trigger an immediate snapshot, block delta scan, and backup run.
+
+GET /api/v1/jobs/{jobId}/restore-points — List restore points and delta statistics for a job.
+
+POST /api/v1/restore-points/{restorePointId}/restore — Restore files to outputDirectory and run block-level SHA-256 verification.
 
 
+Build, Verification & Packaging
+1. C++ Native Engine (CMake + OpenSSL + MSVC / GCC / Clang)
 
-A systems-level data protection engine and backup agent combining a \*\*C++20 / OpenSSL\*\* block-level hashing, incremental delta scanner, and Volume Shadow Copy (VSS) / POSIX snapshot layer with a \*\*C# / .NET 8\*\* scheduler, REST control API, and transactional SQL restore catalog (\*\*PostgreSQL\*\*, \*\*SQLite\*\*, \*\*MSSQL\*\*).
+cmake -S . -B build-win-x64 -A x64
+cmake --build build-win-x64 --config Release
 
+2. .NET Agent Service
 
+dotnet build dotnet/BackupEngine.sln -c Release
 
-\## Architecture Overview
+3. SQL Schema Verification (PostgreSQL Example)
 
+psql -U postgres -d postgres -f sql/postgres_schema.sql
 
-
-1\. \*\*Snapshot Layer (`native/src/snapshot\_provider\_\*.cpp`)\*\*:
-
-&#x20;  - \*\*Windows (`\_WIN32`)\*\*: Uses `IVssBackupComponents` (`VSS\_CTX\_BACKUP`) to create a point-in-time shadow copy of the target volume, maps the source subpath onto the shadow device object, and deletes the snapshot upon completion.
-
-&#x20;  - \*\*POSIX / Linux\*\*: Creates a consistent staging snapshot under `/tmp/vss\_delta\_posix\_snapshots` and cleans it up after scanning.
-
-2\. \*\*Block Hasher \& Change Scanner (`native/src/block\_hasher.cpp`, `native/src/change\_scanner.cpp`)\*\*:
-
-&#x20;  - Splits files into fixed blocks (default `65536` bytes) and computes \*\*SHA-256\*\* digests via OpenSSL `EVP\_Digest\*`.
-
-&#x20;  - Compares each block's SHA-256 digest against the baseline restore point and marks `changed = true` only when new or modified, computing a deterministic `manifestSha256`.
-
-3\. \*\*C# / .NET 8 Service \& REST API (`dotnet/src/BackupAgent.Service/`)\*\*:
-
-&#x20;  - `BackupSchedulerWorker` periodically evaluates enabled backup jobs, invokes `vss\_delta\_engine`, writes only changed blocks to the destination store, and commits restore points and block deltas in a database transaction.
-
-&#x20;  - `BackupController` exposes endpoints under `/api/v1` to create jobs, trigger runs, list restore points, and restore/verify blocks.
-
-4\. \*\*Transactional SQL Catalog (`sql/`)\*\*:
-
-&#x20;  - Schemas provided for \*\*PostgreSQL\*\* (`sql/postgres\_schema.sql`), \*\*SQLite\*\* (`sql/sqlite\_schema.sql`), and \*\*Microsoft SQL Server\*\* (`sql/mssql\_schema.sql`).
-
-
-
-\## REST API Endpoints
-
-
-
-\- `POST /api/v1/jobs` — Create or update a backup job (`jobName`, `sourcePath`, `targetPath`, `blockSize`, `intervalSeconds`, `isEnabled`).
-
-\- `GET /api/v1/jobs` — List configured backup jobs.
-
-\- `POST /api/v1/jobs/{jobId}/run` — Trigger an immediate backup and delta scan.
-
-\- `GET /api/v1/jobs/{jobId}/restore-points` — List restore points for a job.
-
-\- `POST /api/v1/restore-points/{restorePointId}/restore` — Restore files from block deltas and verify block SHA-256 hashes via `vss\_delta\_engine verify`.
-
-
-
-\## Building \& Packaging
-
-
-
-\### Linux (CMake + .NET 8 + Tarball)
-
-```bash
+4. Packaging Scripts
+Linux (CMake + .NET + Tarball + systemd unit):
 
 ./packaging/build-linux-package.sh
+
+Windows (PowerShell + CMake + .NET + WiX MSI):
+
+.\packaging\build-windows-msi.ps1 -Configuration Release
 
