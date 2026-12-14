@@ -1,0 +1,17 @@
+[Unit]
+Description=Cross-Platform VSS and Block Delta Backup Agent
+After=network.target
+
+[Service]
+Type=notify
+User=root
+WorkingDirectory=/opt/vss-delta-agent
+ExecStart=/opt/vss-delta-agent/BackupAgent.Service --urls http://0.0.0.0:5080
+Environment=ASPNETCORE_ENVIRONMENT=Production
+Environment=NativeEngine__BinaryPath=/usr/local/bin/vss_delta_engine
+Environment=Catalog__SqlitePath=/var/lib/vss-delta-engine/catalog.db
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

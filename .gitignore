@@ -1,0 +1,11 @@
+build/
+build-win-x64/
+build-linux/
+dist/
+bin/
+obj/
+*.user
+*.suo
+*.db
+*.db-shm
+*.db-wal
